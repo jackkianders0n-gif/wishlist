@@ -1,6 +1,6 @@
 # Wishlist
 
-Shared Christmas and flat wishlist for Jack and Jakey. It's a single `index.html` on GitHub Pages, with the gym tracker's Supabase project behind it. It works the same way as House Hunt.
+Shared Christmas and flat wishlist for Jack and Jakey, plus a private Gifts tab where Jack tracks the presents he's buying for Mum and Jakey. It's a single `index.html` on GitHub Pages, with the gym tracker's Supabase project behind it. It works the same way as House Hunt.
 
 ## Set up (once)
 
@@ -21,6 +21,7 @@ Run each of these once in the SQL Editor, in order (each is safe to re-run):
 - `supabase/migrations/2026-11-20-someones-getting-this.sql`: adds the "Someone's getting this" status.
 - `supabase/migrations/2026-11-20-share-links.sql`: share links for family (`share.html`).
 - `supabase/migrations/2026-11-20-sizes.sql`: a Size on each product link, shown in the app and on share pages.
+- `supabase/migrations/2026-12-07-gifts.sql`: the private **Gifts** tab (presents for Mum and Jakey).
 
 ## How it fits together
 
@@ -32,6 +33,7 @@ Run each of these once in the SQL Editor, in order (each is safe to re-run):
 | `link-preview` function | Reads the picture, name and price from a link. Takes `{ url }` or `{ urls: [...] }` (up to 20, used by Check prices). |
 | `bookmarklet.html` | Creates the + Wishlist button. It reads the product page in your own browser, then opens the app at `#add?url=…&title=…&image=…&price=…`. |
 | `share.html` + `wl_shares` | Private link per person (e.g. Mum), made from **Share list**. No sign-in: the page can only call `wl_share_view`, `wl_share_claim` and `wl_share_unclaim` with its secret token (kept after the `#`, so it isn't sent to GitHub). It hides bought items and things someone else is getting. **Turn off** in the app stops a link straight away. |
+| `wl_gift_people` + `wl_gifts` | The **Gifts** tab. Its rule is owner only, not members only: each row belongs to whoever made it, so Jakey can't see Jack's gifts, even through the database. Share links can't reach it. The tab only shows for the member whose name starts "Jack" (`GIFTS_OWNER` in `index.html`). Mum and Jakey are added automatically the first time. Each person has a budget, and each present goes Idea › Ordered › Arrived › Wrapped. Anything past Idea counts as spent. **Check prices** on this tab only refreshes ideas. |
 | `sw.js` | Lets the app open offline, read-only. **Bump `VERSION` when you change `index.html`.** |
 
 - **Sign-in:** same email and password as the gym tracker. The session is kept under `wl-auth`, so it doesn't clash with the gym tracker or House Hunt.

@@ -170,6 +170,24 @@
   .share-row .who { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; }
   .share-row .who strong { font-size: 16px; }
 
+  /* gifts (Jack only) */
+  .badge.stage-idea { background: #fff; color: var(--muted); }
+  .badge.stage-ordered { background: var(--amber-tint); color: var(--amber); box-shadow: none; }
+  .badge.stage-arrived { background: var(--gift-tint); color: var(--gift); box-shadow: none; }
+  .badge.stage-wrapped { background: var(--pine); color: #fff; }
+  .stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; background: var(--chip); padding: 4px; border-radius: 14px; }
+  .stages button { border: 0; background: transparent; color: var(--muted); font-weight: 600; font-size: 14px; min-height: 40px; border-radius: 10px; padding: 0 4px; }
+  .stages button[aria-pressed="true"] { background: #fff; color: var(--ink); box-shadow: 0 1px 3px rgba(27,36,32,.12); }
+  .budget { display: flex; flex-direction: column; gap: 6px; margin: -4px 0 14px; max-width: 520px; }
+  .budget-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; font-size: 14px; color: var(--muted); }
+  .budget-line strong { color: var(--ink); font-weight: 600; }
+  .budget-line .over { color: var(--accent); font-weight: 600; }
+  .bar { height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; }
+  .bar span { display: block; height: 100%; background: var(--pine); border-radius: 999px; }
+  .bar.over span { background: var(--accent); }
+  .budget form { display: flex; gap: 8px; align-items: center; }
+  .budget input { width: 120px; min-height: 40px; border: 1px solid var(--line2); border-radius: 12px; padding: 0 12px; font-size: 15px; }
+
   /* QR scanner */
   .btn-scan { background: transparent; color: #fff; border: 1.5px solid rgba(255,255,255,.75); }
   .scan { position: fixed; inset: 0; z-index: 70; background: #0E1412; color: #fff; }
@@ -204,6 +222,9 @@
     .tabs { padding: 3px; }
     .tab { padding: 6px 11px; min-height: 38px; font-size: 14px; gap: 6px; }
     .count { font-size: 11px; padding: 0 6px; }
+    /* Three tabs (Jack's Gifts tab): drop the counts so the header stays on one row. */
+    .tabs.three .tab { padding: 6px 8px; }
+    .tabs.three .count { display: none; }
     .search { display: none; }
     .search.open { display: flex; order: 10; flex: 1 1 100%; }
     .search-toggle { display: grid; width: 44px; height: 44px; border-radius: 999px; border: 1px solid var(--line); background: #fff; place-items: center; }
@@ -295,6 +316,20 @@ const sb = window.__WL_SB || supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
 
 const LISTS = [{ id: "flat", name: "Flat" }, { id: "xmas", name: "Christmas" }];
 const DEFAULT_CATS = { flat: ["Kitchen", "Bathroom", "Lounge", "Bedroom", "Cleaning"], xmas: ["Christmas"] };
+
+// Gifts tab: presents Jack is buying. Only shown to the member whose name starts "Jack" (not Jakey),
+// and the database only lets each person see their own gifts.
+const GIFTS_OWNER = /^jack\b/i;
+const GIFT_PEOPLE = ["Mum", "Jakey"];
+const STAGES = [
+  { id: "idea", name: "Idea" }, { id: "ordered", name: "Ordered" },
+  { id: "arrived", name: "Arrived" }, { id: "wrapped", name: "Wrapped" },
+];
+const stageName = (id) => (STAGES.find((s) => s.id === id) || STAGES[0]).name;
+const giftSpent = (gs) => gs.filter((g) => g.status !== "idea" && g.price != null).reduce((s, g) => s + num(g.price), 0);
+const giftIdeas = (gs) => gs.filter((g) => g.status === "idea" && g.price != null).reduce((s, g) => s + num(g.price), 0);
+// The gift's link, shaped like a wl_options row so OptionRow can show it.
+const giftLink = (g) => ({ ...g, title: g.product_title });
 
 // ---------- helpers ----------
 const ls = {
@@ -666,6 +701,9 @@ function Wishlist({ uid }) {
   const [items, setItems] = useState(cached.items);
   const [options, setOptions] = useState(cached.options);
   const [names, setNames] = useState(cached.names || {});
+  const [gifts, setGifts] = useState(cached.gifts || []);
+  const [people, setPeople] = useState(cached.people || []);
+  const [giftsReady, setGiftsReady] = useState(null); // null = not loaded yet, false = gifts SQL not run
   const [loaded, setLoaded] = useState(cached.items.length > 0);
   const [online, setOnline] = useState(navigator.onLine);
   const [list, setList] = useState(() => ls.get("wl-list", "flat"));
@@ -693,16 +731,22 @@ function Wishlist({ uid }) {
   // ---------- data ----------
   const load = useCallback(async () => {
     if (!navigator.onLine) return;
-    const [a, b, c] = await Promise.all([
+    const [a, b, c, d, e] = await Promise.all([
       sb.from("wl_items").select("*").order("sort").order("created_at"),
       sb.from("wl_options").select("*").order("created_at"),
       sb.rpc("wl_member_names"),
+      // Gifts: the database only returns your own.
+      sb.from("wl_gifts").select("*").order("created_at"),
+      sb.from("wl_gift_people").select("*").order("sort").order("created_at"),
     ]);
     if (a.error || b.error) { say("Couldn’t load the list: " + (a.error || b.error).message); return; }
     const nm = {};
     (c.data || []).forEach((r) => { nm[r.user_id] = r.display_name; });
+    const giftsOk = !d.error && !e.error;
+    const gs = giftsOk ? d.data : [], ps = giftsOk ? e.data : [];
     setItems(a.data); setOptions(b.data); setNames(nm); setLoaded(true);
-    ls.set(cacheKey, { items: a.data, options: b.data, names: nm });
+    setGifts(gs); setPeople(ps); setGiftsReady(giftsOk);
+    ls.set(cacheKey, { items: a.data, options: b.data, names: nm, gifts: gs, people: ps });
   }, [cacheKey, say]);
 
   const loadSoon = useRef(null);
@@ -714,6 +758,11 @@ function Wishlist({ uid }) {
       .on("postgres_changes", { event: "*", schema: "public", table: "wl_items" }, reload)
       .on("postgres_changes", { event: "*", schema: "public", table: "wl_options" }, reload)
       .subscribe();
+    // Separate channel, so the lists still update live before the gifts SQL has been run.
+    const gch = sb.channel("wl-gift-changes")
+      .on("postgres_changes", { event: "*", schema: "public", table: "wl_gifts" }, reload)
+      .on("postgres_changes", { event: "*", schema: "public", table: "wl_gift_people" }, reload)
+      .subscribe();
     const up = () => { setOnline(true); load(); };
     const down = () => setOnline(false);
     const vis = () => { if (document.visibilityState === "visible") load(); };
@@ -722,6 +771,7 @@ function Wishlist({ uid }) {
     document.addEventListener("visibilitychange", vis);
     return () => {
       sb.removeChannel(ch);
+      sb.removeChannel(gch);
       window.removeEventListener("online", up);
       window.removeEventListener("offline", down);
       document.removeEventListener("visibilitychange", vis);
@@ -774,11 +824,11 @@ function Wishlist({ uid }) {
   const guard = () => { if (!navigator.onLine) { say("You’re offline — changes are paused."); return false; } return true; };
   const fail = (error) => { if (error) { say("Something went wrong: " + error.message); return true; } return false; };
 
-  async function fetchPreview(url, targetItemId) {
+  async function fetchPreview(url, targetItemId, targetGiftId) {
     if (!guard()) return;
     let clean;
     try { clean = cleanUrl(url); } catch { say("That doesn’t look like a link."); return; }
-    const base = { source: "paste", url: clean, store: storeOf(clean), title: "", image: "", price: "", size: sizeFromUrl(url), targetItemId, loading: true, blocked: null, error: "" };
+    const base = { source: "paste", url: clean, store: storeOf(clean), title: "", image: "", price: "", size: sizeFromUrl(url), targetItemId, targetGiftId, loading: true, blocked: null, error: "" };
     setDraft(base);
     const { data, error } = await sb.functions.invoke(PREVIEW_FN, { body: { url: clean } });
     setDraft((d) => {
@@ -803,6 +853,7 @@ function Wishlist({ uid }) {
   async function saveDraft(d, choice) {
     if (!guard()) return;
     const price = parsePrice(d.price);
+    if (d.targetGiftId || choice.mode === "gift") return saveGiftDraft(d, choice, price);
     let itemId = choice.itemId;
     if (choice.mode === "new") {
       const same = items.filter((i) => i.list === choice.list && i.category === choice.category);
@@ -831,6 +882,56 @@ function Wishlist({ uid }) {
     setSel(itemId);
     say("Saved.");
     load();
+  }
+
+  // ---------- gifts ----------
+  async function saveGiftDraft(d, choice, price) {
+    const size = (d.size || "").trim().slice(0, 30);
+    const link = {
+      url: d.url, store: d.store || storeOf(d.url),
+      product_title: (d.title || "").trim() || null, image: /^https?:\/\//i.test(d.image || "") ? d.image : null,
+      price, previous_price: null, price_checked_at: price != null ? new Date().toISOString() : null,
+      auto_fetch: !d.blocked && !isBlockedStore(d.store), size: size || null,
+    };
+    let id = d.targetGiftId;
+    if (id) {
+      const { error } = await sb.from("wl_gifts").update(link).eq("id", id);
+      if (fail(error)) return;
+    } else {
+      const { data, error } = await sb.from("wl_gifts")
+        .insert({ ...link, person_id: choice.personId, title: choice.itemTitle.trim(), status: "idea" }).select().single();
+      if (error && /wl_gift/i.test(error.message)) { say("Run the gifts SQL in Supabase first (see README)."); return; }
+      if (fail(error)) return;
+      id = data.id;
+    }
+    setDraft(null); setPaste(""); setList("gifts"); setCat("All"); setSel(id);
+    say("Saved.");
+    load();
+  }
+  async function addGift(personId, title) {
+    if (!guard() || !title.trim()) return;
+    const { data, error } = await sb.from("wl_gifts").insert({ person_id: personId, title: title.trim(), status: "idea" }).select().single();
+    if (fail(error)) return;
+    setSel(data.id); load();
+  }
+  async function updateGift(id, patch) {
+    if (!guard()) return;
+    const { error } = await sb.from("wl_gifts").update(patch).eq("id", id);
+    if (!fail(error)) load();
+  }
+  async function deleteGift(g) {
+    if (!guard() || !confirm(`Remove “${g.title}”?`)) return;
+    const { error } = await sb.from("wl_gifts").delete().eq("id", g.id);
+    if (!fail(error)) { setSel(null); load(); }
+  }
+  async function removeGiftLink(g) {
+    if (!guard() || !confirm("Remove this link? The present and its price stay.")) return;
+    updateGift(g.id, { url: null, store: null, product_title: null, image: null, size: null, previous_price: null, price_checked_at: null, auto_fetch: true });
+  }
+  async function setBudget(p, value) {
+    if (!guard()) return;
+    const { error } = await sb.from("wl_gift_people").update({ budget: value }).eq("id", p.id);
+    if (!fail(error)) load();
   }
 
   async function addItem(title, l, category) {
@@ -886,7 +987,11 @@ function Wishlist({ uid }) {
 
   async function checkPrices() {
     if (!guard() || checking) return;
-    const todo = options.filter((o) => o.auto_fetch);
+    // On the Gifts tab, only ideas: once ordered, the price is what you paid.
+    const gifting = view === "gifts";
+    const table = gifting ? "wl_gifts" : "wl_options";
+    const titleKey = gifting ? "product_title" : "title";
+    const todo = gifting ? gifts.filter((g) => g.url && g.auto_fetch && g.status === "idea") : options.filter((o) => o.auto_fetch);
     if (!todo.length) { say("Nothing to check yet."); return; }
     setChecking({ done: 0, total: todo.length });
     let changed = 0, failed = 0, nowBlocked = 0;
@@ -896,15 +1001,15 @@ function Wishlist({ uid }) {
       if (error || !data?.results) { failed += chunk.length; setChecking({ done: i + chunk.length, total: todo.length }); continue; }
       await Promise.all(chunk.map((o, k) => {
         const r = data.results[k] || {};
-        if (r.blocked) { nowBlocked++; return sb.from("wl_options").update({ auto_fetch: false }).eq("id", o.id); }
+        if (r.blocked) { nowBlocked++; return sb.from(table).update({ auto_fetch: false }).eq("id", o.id); }
         if (r.error || !r.ok) { failed++; return null; }
         const patch = { price_checked_at: new Date().toISOString() };
         if (r.price != null && num(o.price) !== num(r.price)) {
           patch.previous_price = o.price; patch.price = r.price; changed++;
         }
         if (!o.image && r.image) patch.image = r.image;
-        if (!o.title && r.title) patch.title = r.title;
-        return sb.from("wl_options").update(patch).eq("id", o.id);
+        if (!o[titleKey] && r.title) patch[titleKey] = r.title;
+        return sb.from(table).update(patch).eq("id", o.id);
       }));
       setChecking({ done: Math.min(i + chunk.length, todo.length), total: todo.length });
     }
@@ -917,21 +1022,42 @@ function Wishlist({ uid }) {
   }
 
   // ---------- derived ----------
-  const inList = items.filter((i) => i.list === list);
+  const me = names[uid] || "";
+  const canGift = GIFTS_OWNER.test(me.trim());
+  // A shared device may remember the Gifts tab: anyone else gets Flat.
+  const view = list === "gifts" ? (canGift ? "gifts" : "flat") : list;
+  const onGifts = view === "gifts";
+
+  // First time on Gifts: set up Mum and Jakey.
+  const seeded = useRef(false);
+  useEffect(() => {
+    if (!canGift || giftsReady !== true || people.length || seeded.current || !navigator.onLine) return;
+    seeded.current = true;
+    sb.from("wl_gift_people").insert(GIFT_PEOPLE.map((name, i) => ({ name, sort: (i + 1) * 10 }))).then(() => load());
+  }, [canGift, giftsReady, people.length, load]);
+
+  const inList = items.filter((i) => i.list === view);
   const catsFor = (l) => {
     const fromData = items.filter((i) => i.list === l).map((i) => i.category);
     return Array.from(new Set([...(DEFAULT_CATS[l] || []), ...fromData]));
   };
-  const cats = catsFor(list);
+  const cats = onGifts ? [] : catsFor(view);
   const needle = q.trim().toLowerCase();
   const matches = (it) => !needle || it.title.toLowerCase().includes(needle) ||
     (optsByItem[it.id] || []).some((o) => (o.title || "").toLowerCase().includes(needle) || (o.store || "").includes(needle));
   const shownCats = (cat === "All" || !cats.includes(cat)) ? cats : [cat];
   const total = inList.filter((i) => !i.bought_by && !isPromised(i)).reduce((s, i) => s + priceOf(i), 0);
   const promisedCount = inList.filter((i) => isPromised(i) && !i.bought_by).length;
-  const lastChecked = options.filter((o) => o.auto_fetch && o.price_checked_at).map((o) => o.price_checked_at).sort().pop();
-  const selItem = items.find((i) => i.id === sel) || null;
-  const me = names[uid] || "";
+  const lastChecked = (onGifts ? gifts.filter((g) => g.url && g.status === "idea") : options)
+    .filter((o) => o.auto_fetch && o.price_checked_at).map((o) => o.price_checked_at).sort().pop();
+  const selItem = onGifts ? null : items.find((i) => i.id === sel) || null;
+
+  // Gifts
+  const giftMatches = (g) => !needle || g.title.toLowerCase().includes(needle) ||
+    (g.product_title || "").toLowerCase().includes(needle) || (g.store || "").includes(needle);
+  const giftsFor = (pid) => gifts.filter((g) => g.person_id === pid);
+  const shownPeople = cat === "All" || !people.some((p) => p.id === cat) ? people : people.filter((p) => p.id === cat);
+  const selGift = onGifts ? gifts.find((g) => g.id === sel) || null : null;
 
   if (!loaded && online) return <Loading text="Loading your list…" />;
 
@@ -940,13 +1066,19 @@ function Wishlist({ uid }) {
       <header className="top">
         <div className="top-in">
           <div className="brand"><span className="logo"><IGift size={20} stroke="#fff" /></span><span className="brand-name">Wishlist</span></div>
-          <nav className="tabs" aria-label="Lists">
+          <nav className={"tabs" + (canGift ? " three" : "")} aria-label="Lists">
             {LISTS.map((l) => (
-              <button key={l.id} type="button" className="tab" aria-pressed={list === l.id}
+              <button key={l.id} type="button" className="tab" aria-pressed={view === l.id}
                 onClick={() => { setList(l.id); setCat("All"); setSel(null); }}>
                 {l.name}<span className="count">{items.filter((i) => i.list === l.id).length}</span>
               </button>
             ))}
+            {canGift && (
+              <button type="button" className="tab" aria-pressed={onGifts}
+                onClick={() => { setList("gifts"); setCat("All"); setSel(null); }}>
+                Gifts<span className="count">{gifts.length}</span>
+              </button>
+            )}
           </nav>
           <div className="grow" />
           <button type="button" className="search-toggle" aria-label="Search" aria-expanded={searchOpen}
@@ -955,8 +1087,8 @@ function Wishlist({ uid }) {
           </button>
           <label className={"search" + (searchOpen ? " open" : "")}>
             <ISearch stroke="#5B6660" />
-            <span className="sr">Search your list</span>
-            <input ref={searchRef} type="search" placeholder="Search your list" value={q} onChange={(e) => setQ(e.target.value)} />
+            <span className="sr">{onGifts ? "Search your gifts" : "Search your list"}</span>
+            <input ref={searchRef} type="search" placeholder={onGifts ? "Search your gifts" : "Search your list"} value={q} onChange={(e) => setQ(e.target.value)} />
           </label>
           <div className="me">
             <button type="button" className="avatar" aria-label="Account menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>{initials(me)}</button>
@@ -975,8 +1107,17 @@ function Wishlist({ uid }) {
       <main onClick={() => menu && setMenu(false)}>
         <section className="hero" aria-label="Add from a link">
           <div style={{ flex: "1 1 360px" }}>
-            <h1>Seen something you like?</h1>
-            <p><span className="only-desktop">Paste the link, scan a QR code, or use the + Wishlist button on the shop’s page (needed for Argos).</span><span className="only-phone">Paste a link or scan a QR code.</span></p>
+            {onGifts ? (
+              <>
+                <h1>Found a present?</h1>
+                <p><span className="only-desktop">Paste the link, scan a QR code, or use the + Wishlist button. Only you can see this tab.</span><span className="only-phone">Paste a link or scan a QR code. Only you can see this.</span></p>
+              </>
+            ) : (
+              <>
+                <h1>Seen something you like?</h1>
+                <p><span className="only-desktop">Paste the link, scan a QR code, or use the + Wishlist button on the shop’s page (needed for Argos).</span><span className="only-phone">Paste a link or scan a QR code.</span></p>
+              </>
+            )}
           </div>
           <form onSubmit={(e) => { e.preventDefault(); if (paste.trim()) fetchPreview(paste); }}>
             <label className="paste">
@@ -989,6 +1130,70 @@ function Wishlist({ uid }) {
           </form>
         </section>
 
+        {onGifts ? (
+          <>
+            <div className="toolbar">
+              {people.length > 1 ? (
+                <div className="chips cat-chips" role="group" aria-label="Filter by person">
+                  {[{ id: "All", name: "All" }, ...people].map((p) => (
+                    <button key={p.id} type="button" className="chip" aria-pressed={cat === p.id} onClick={() => setCat(p.id)}>
+                      {p.name} · {p.id === "All" ? gifts.length : giftsFor(p.id).length}
+                    </button>
+                  ))}
+                </div>
+              ) : <div />}
+              <div className="checkrow">
+                <p className="stats">
+                  <span className="stat"><strong>{gifts.length}</strong> present{gifts.length === 1 ? "" : "s"}</span>
+                  <span className="stat"><strong>{gbp(giftSpent(gifts))}</strong> spent</span>
+                  {people.some((p) => p.budget != null) && (() => {
+                    const left = people.filter((p) => p.budget != null).reduce((s, p) => s + num(p.budget) - giftSpent(giftsFor(p.id)), 0);
+                    return <span className="stat"><strong>{gbp(Math.abs(left))}</strong> {left < 0 ? "over" : "left"}</span>;
+                  })()}
+                  <span className="stat only-desktop"><strong>{gifts.filter((g) => g.status === "wrapped").length}</strong> wrapped</span>
+                </p>
+                <span className="small only-desktop">{lastChecked ? "Prices checked " + dayLabel(lastChecked) : ""}</span>
+                <button type="button" className="btn btn-line check-btn" onClick={checkPrices} disabled={!online || !!checking}
+                  aria-label={checking ? `Checking prices, ${checking.done} of ${checking.total}` : "Check prices of ideas" + (lastChecked ? ", last checked " + dayLabel(lastChecked) : "")}>
+                  {checking ? <><span className="spinner" /><span className="btn-label">Checking {checking.done}/{checking.total}…</span></> : <><IRefresh size={16} sw={2.2} /><span className="btn-label">Check prices</span></>}
+                </button>
+              </div>
+            </div>
+
+            <div className="layout">
+              <div className="sections">
+                {giftsReady === false && <div className="empty">Gifts aren’t set up yet. Run <strong>supabase/migrations/2026-12-07-gifts.sql</strong> in the Supabase SQL Editor, then reload.</div>}
+                {giftsReady === true && !people.length && <span className="status ok"><span className="spinner" />Setting up Mum and Jakey…</span>}
+                {shownPeople.map((p) => {
+                  const all = giftsFor(p.id);
+                  const gs = all.filter(giftMatches);
+                  if (needle && !gs.length) return null;
+                  const ideas = all.filter((g) => g.status === "idea").length;
+                  return (
+                    <section key={p.id} className="sec" aria-label={`Presents for ${p.name}`}>
+                      <h2>{p.name}<span>{all.length} present{all.length === 1 ? "" : "s"}{ideas ? ` · ${ideas} still ${ideas === 1 ? "an idea" : "ideas"}` : ""}</span></h2>
+                      <Budget person={p} spent={giftSpent(all)} ideas={giftIdeas(all)} online={online} onSave={(v) => setBudget(p, v)} />
+                      {gs.length > 0 && (
+                        <div className="grid">
+                          {gs.map((g) => <GiftCard key={g.id} g={g} selected={sel === g.id} onPick={() => setSel(sel === g.id ? null : g.id)} />)}
+                        </div>
+                      )}
+                      {!needle && <AddIdea who={p.name} online={online} onAdd={(t) => addGift(p.id, t)} />}
+                    </section>
+                  );
+                })}
+                {needle && !gifts.some(giftMatches) && <div className="empty">Nothing matches “{q}”.</div>}
+              </div>
+
+              {selGift && <div className="sheet-scrim" onClick={() => setSel(null)} aria-hidden="true" />}
+              {selGift && (
+                <GiftDrawer key={selGift.id} g={selGift} people={people} online={online}
+                  onClose={() => setSel(null)} onUpdate={(p) => updateGift(selGift.id, p)} onDelete={() => deleteGift(selGift)}
+                  onAddLink={(url) => fetchPreview(url, null, selGift.id)} onRemoveLink={() => removeGiftLink(selGift)} />
+              )}
+            </div>
+          </>
+        ) : (<>
         <div className="toolbar">
           {cats.length > 1 ? (
             <div className="chips cat-chips" role="group" aria-label="Filter by category">
@@ -1008,7 +1213,7 @@ function Wishlist({ uid }) {
               {promisedCount > 0 && <span className="stat only-desktop"><strong>{promisedCount}</strong> someone’s getting</span>}
             </p>
             <span className="small only-desktop">{lastChecked ? "Prices checked " + dayLabel(lastChecked) : ""}</span>
-            <button type="button" className="btn btn-line share-btn" onClick={() => setSharing(true)} disabled={!online} aria-label={`Share the ${LISTS.find((l) => l.id === list).name} list`}>
+            <button type="button" className="btn btn-line share-btn" onClick={() => setSharing(true)} disabled={!online} aria-label={`Share the ${LISTS.find((l) => l.id === view).name} list`}>
               <IShare size={16} sw={2.2} /><span className="btn-label">Share list</span>
             </button>
             <button type="button" className="btn btn-line check-btn" onClick={checkPrices} disabled={!online || !!checking}
@@ -1034,7 +1239,7 @@ function Wishlist({ uid }) {
                     </div>
                   )}
                   {(!needle || todo.length > 0) && <TodoBox items={todo} sel={sel} onPick={(id) => setSel(sel === id ? null : id)}
-                    onAdd={(t) => addItem(t, list, c)} online={online} />}
+                    onAdd={(t) => addItem(t, view, c)} online={online} />}
                 </section>
               );
             })}
@@ -1052,11 +1257,13 @@ function Wishlist({ uid }) {
               onUpdateOption={updateOption} onDeleteOption={deleteOption} />
           )}
         </div>
+        </>)}
       </main>
 
-      {draft && <AddDialog draft={draft} setDraft={setDraft} items={items} list={list} catsFor={catsFor}
+      {draft && <AddDialog draft={draft} setDraft={setDraft} items={items} list={onGifts ? "xmas" : view} catsFor={catsFor}
+        people={canGift && giftsReady !== false ? people : []} gifts={gifts} giftFirst={onGifts}
         onSave={saveDraft} onClose={() => setDraft(null)} />}
-      {sharing && <ShareDialog list={list} onClose={() => setSharing(false)} say={say} />}
+      {sharing && !onGifts && <ShareDialog list={view} onClose={() => setSharing(false)} say={say} />}
       {scanning && <ScanDialog onClose={() => setScanning(false)} onLink={(url) => { setScanning(false); fetchPreview(url); }} />}
       {toast && <div className="toast" role="status">{toast}</div>}
     </>
@@ -1234,11 +1441,11 @@ function Drawer({ it, opts, top, names, online, catsFor, onClose, onAddLink, onU
   );
 }
 
-function OptionRow({ o, isTop, canStar, online, onTop, onSave, onDelete }) {
+function OptionRow({ o, isTop, canStar, online, onTop, onSave, onDelete, fixedNote }) {
   const [edit, setEdit] = useState(false);
   const [f, setF] = useState({ title: o.title || "", price: o.price != null ? Number(o.price).toFixed(2) : "", image: o.image || "", size: o.size || "" });
   const showWas = o.previous_price != null && o.price != null && num(o.previous_price) !== num(o.price);
-  const note = o.auto_fetch
+  const note = fixedNote ? fixedNote : o.auto_fetch
     ? (o.price_checked_at ? "Checked " + dayLabel(o.price_checked_at) + " · updates with Check prices" : "Updates with Check prices")
     : o.price == null
     ? o.store + " blocks automatic fetching. Open the page and click + Wishlist, or add the price here."
@@ -1282,7 +1489,7 @@ function OptionRow({ o, isTop, canStar, online, onTop, onSave, onDelete }) {
         </form>
       ) : (
         <div className="opt-actions">
-          <span className="small" style={{ fontSize: 12, color: o.auto_fetch ? "var(--muted)" : "var(--amber)" }}>{note}</span>
+          <span className="small" style={{ fontSize: 12, color: o.auto_fetch || fixedNote ? "var(--muted)" : "var(--amber)" }}>{note}</span>
           <span>
             <button type="button" className="linkbtn" onClick={() => setEdit(true)} disabled={!online}>Edit</button>
             <button type="button" className="linkbtn" onClick={onDelete} disabled={!online}>Remove</button>
@@ -1293,8 +1500,173 @@ function OptionRow({ o, isTop, canStar, online, onTop, onSave, onDelete }) {
   );
 }
 
-function AddDialog({ draft, setDraft, items, list, catsFor, onSave, onClose }) {
+// ===================== GIFTS (Jack only) =====================
+function GiftCard({ g, selected, onPick }) {
+  const price = g.price != null ? num(g.price) : null;
+  const showWas = g.status === "idea" && g.previous_price != null && price != null && num(g.previous_price) !== price;
+  return (
+    <button type="button" className={"card" + (g.status === "wrapped" ? " bought" : "")} aria-pressed={selected} onClick={onPick}>
+      <span className="pic">
+        <Pic src={g.image} />
+        <span className={"badge status stage-" + g.status}>{stageName(g.status)}</span>
+      </span>
+      <span className="card-body">
+        <span className="card-title">{g.title}</span>
+        <span className="card-sub">{g.url ? (g.product_title || g.store) : "No link"}</span>
+        {g.size && <span className="size-tag">{sizeLabel(g.size)}</span>}
+        <span className="card-foot">
+          <span className={"price" + (price == null ? " need" : "")}>{price == null ? "No price yet" : gbp(price)}{showWas && <span className="was">{gbp(g.previous_price)}</span>}</span>
+          <span className="small">{g.url ? g.store : ""}</span>
+        </span>
+        {g.url && !g.auto_fetch && g.status === "idea" && (
+          <span className="note"><IClock size={12} sw={2.4} />{g.price == null ? "Use + Wishlist on " + g.store : "Price as of " + shortDate(g.price_checked_at)}</span>
+        )}
+      </span>
+    </button>
+  );
+}
+
+function Budget({ person, spent, ideas, online, onSave }) {
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState("");
+  const b = person.budget != null ? num(person.budget) : null;
+  const id = "budget-" + person.id;
+  if (editing) {
+    return (
+      <div className="budget">
+        <form onSubmit={(e) => { e.preventDefault(); onSave(val.trim() === "" ? null : parsePrice(val)); setEditing(false); }}>
+          <label htmlFor={id} style={{ fontSize: 14, fontWeight: 600 }}>Budget £</label>
+          <input id={id} inputMode="decimal" autoFocus value={val} onChange={(e) => setVal(e.target.value)} placeholder="e.g. 100"
+            onKeyDown={(e) => e.key === "Escape" && setEditing(false)} />
+          <button className="btn btn-pine" style={{ minHeight: 40 }} disabled={!online}>Save</button>
+          <button type="button" className="btn btn-ghost" style={{ minHeight: 40 }} onClick={() => setEditing(false)}>Cancel</button>
+        </form>
+      </div>
+    );
+  }
+  const left = b != null ? b - spent : null;
+  const pct = b > 0 ? Math.min(100, (spent / b) * 100) : spent > 0 ? 100 : 0;
+  const open = () => { setVal(b != null ? String(b) : ""); setEditing(true); };
+  return (
+    <div className="budget">
+      <div className="budget-line">
+        {b != null ? (
+          <>
+            <span><strong>{gbp(spent)}</strong> spent of {gbp(b)}</span>
+            {left >= 0 ? <span><strong>{gbp(left)}</strong> left</span> : <span className="over">{gbp(-left)} over</span>}
+          </>
+        ) : <span><strong>{gbp(spent)}</strong> spent</span>}
+        {ideas > 0 && <span>{gbp(ideas)} in ideas</span>}
+        <button type="button" className="linkbtn" style={{ padding: "2px 0", minHeight: 0 }} onClick={open} disabled={!online}>{b != null ? "Change budget" : "Set a budget"}</button>
+      </div>
+      {b != null && <div className={"bar" + (left < 0 ? " over" : "")} aria-hidden="true"><span style={{ width: pct + "%" }} /></div>}
+    </div>
+  );
+}
+
+function AddIdea({ who, online, onAdd }) {
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const id = "idea-" + who.replace(/\W/g, "");
+  return (
+    <div className="chips">
+      {adding ? (
+        <form className="inline-new" onSubmit={(e) => { e.preventDefault(); onAdd(name); setName(""); setAdding(false); }}>
+          <label className="sr" htmlFor={id}>Present for {who}</label>
+          <input id={id} autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Slippers" onKeyDown={(e) => e.key === "Escape" && setAdding(false)} />
+          <button className="btn btn-pine" style={{ minHeight: 40 }} disabled={!name.trim()}>Add</button>
+        </form>
+      ) : (
+        <button type="button" className="todo-chip" style={{ borderStyle: "dashed", color: "#1F5A43" }} onClick={() => setAdding(true)} disabled={!online}>
+          <IPlus size={14} sw={2.4} stroke="#1F5A43" />Add without a link
+        </button>
+      )}
+    </div>
+  );
+}
+
+function GiftDrawer({ g, people, online, onClose, onUpdate, onDelete, onAddLink, onRemoveLink }) {
+  const [link, setLink] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState({ title: g.title, person_id: g.person_id, price: g.price != null ? Number(g.price).toFixed(2) : "" });
+  const person = people.find((p) => p.id === g.person_id);
+  return (
+    <aside className="drawer" aria-label="Present details" onKeyDown={(e) => e.key === "Escape" && onClose()}>
+      <span className="sheet-handle" aria-hidden="true" />
+      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
+        <div>
+          <span className="eyebrow">Present for {person ? person.name : "…"}</span>
+          <h2>{g.title}</h2>
+        </div>
+        <button type="button" className="iconbtn" aria-label="Close" onClick={onClose}><IX /></button>
+      </div>
+
+      <div className="stages" role="group" aria-label="Stage">
+        {STAGES.map((st) => (
+          <button key={st.id} type="button" aria-pressed={g.status === st.id} disabled={!online}
+            onClick={() => g.status !== st.id && onUpdate({ status: st.id })}>{st.name}</button>
+        ))}
+      </div>
+
+      {editing && (
+        <form style={{ display: "flex", flexDirection: "column", gap: 12 }} onSubmit={(e) => {
+          e.preventDefault();
+          const patch = { title: form.title.trim() || g.title, person_id: form.person_id };
+          if (!g.url) patch.price = parsePrice(form.price);
+          onUpdate(patch);
+          setEditing(false);
+        }}>
+          <label className="field">What it is<input value={form.title} maxLength={200} onChange={(e) => setForm({ ...form, title: e.target.value })} /></label>
+          <div className="row2">
+            <label className="field">For
+              <select value={form.person_id} onChange={(e) => setForm({ ...form, person_id: e.target.value })}>
+                {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+            {!g.url && <label className="field">Price (£)<input inputMode="decimal" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} placeholder="e.g. 24.99" /></label>}
+          </div>
+          <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+            <button type="button" className="btn btn-ghost" onClick={() => setEditing(false)}>Cancel</button>
+            <button className="btn btn-pine" disabled={!online}>Save</button>
+          </div>
+        </form>
+      )}
+
+      {g.url ? (
+        <ul className="opts">
+          <OptionRow o={giftLink(g)} isTop={false} canStar={false} online={online} onTop={() => {}}
+            fixedNote={g.status !== "idea" ? "The price you paid. Check prices leaves it alone now." : null}
+            onSave={({ title, ...rest }) => onUpdate({ ...rest, product_title: title })} onDelete={onRemoveLink} />
+        </ul>
+      ) : (
+        <>
+          {!editing && <p className="small" style={{ margin: 0, fontSize: 14, lineHeight: 1.5 }}>
+            {g.price != null ? <><strong style={{ color: "var(--ink)" }}>{gbp(g.price)}</strong> · no link. </> : "No link or price yet. "}
+            Paste a link below, use + Wishlist on the shop’s page, or press Edit to type the price.
+          </p>}
+          <form style={{ display: "flex", flexDirection: "column", gap: 8 }} onSubmit={(e) => { e.preventDefault(); if (link.trim()) { onAddLink(link); setLink(""); } }}>
+            <label htmlFor="giftLink" style={{ fontSize: 14, fontWeight: 600 }}>Add a link</label>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input id="giftLink" type="url" required placeholder="Paste a shop link" value={link} onChange={(e) => setLink(e.target.value)} disabled={!online}
+                style={{ flex: "1 1 auto", minWidth: 0, minHeight: 44, border: "1px solid #C9CFC8", borderRadius: 12, padding: "0 14px", fontSize: 14 }} />
+              <button className="btn btn-pine" disabled={!online}>Add</button>
+            </div>
+          </form>
+        </>
+      )}
+
+      <div className="foot" style={{ justifyContent: "flex-end", gap: 4 }}>
+        {!editing && <button type="button" className="btn btn-ghost" onClick={() => setEditing(true)} disabled={!online}>Edit</button>}
+        <button type="button" className="btn btn-ghost" onClick={onDelete} disabled={!online}>Remove present</button>
+      </div>
+    </aside>
+  );
+}
+
+function AddDialog({ draft, setDraft, items, list, catsFor, people = [], gifts = [], giftFirst, onSave, onClose }) {
   const target = draft.targetItemId ? items.find((i) => i.id === draft.targetItemId) : null;
+  const targetGift = draft.targetGiftId ? gifts.find((g) => g.id === draft.targetGiftId) : null;
+  const [personId, setPersonId] = useState(null);
   const suggestion = useMemo(() => (draft.title ? suggestItem(items, draft.title) : null), [draft.title, items]);
   const [mode, setMode] = useState(null);
   const [itemId, setItemId] = useState(null);
@@ -1303,13 +1675,16 @@ function AddDialog({ draft, setDraft, items, list, catsFor, onSave, onClose }) {
   const [itemTitle, setItemTitle] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const effMode = mode || (target || suggestion ? "existing" : "new");
+  const effMode = mode || (targetGift ? "gift" : target ? "existing" : giftFirst && people.length ? "gift" : suggestion ? "existing" : "new");
+  const effPersonId = personId || (people[0] || {}).id;
   const effItemId = itemId || (target || suggestion || items[0] || {}).id;
   const effTitle = itemTitle || (draft.title || "").split(/[,|–(\[]/)[0].trim().slice(0, 60);
   const sug = suggestion && !target ? items.find((i) => i.id === effItemId) : null;
 
   const set = (k) => (e) => setDraft({ ...draft, [k]: e.target.value });
-  const canSave = !draft.loading && !saving && (effMode === "existing" ? !!effItemId : !!effTitle.trim());
+  const canSave = !draft.loading && !saving && (targetGift ? true
+    : effMode === "gift" ? !!effPersonId && !!effTitle.trim()
+    : effMode === "existing" ? !!effItemId : !!effTitle.trim());
 
   let status;
   if (draft.loading) status = <span className="status ok"><span className="spinner" />Fetching the picture and price…</span>;
@@ -1320,15 +1695,32 @@ function AddDialog({ draft, setDraft, items, list, catsFor, onSave, onClose }) {
 
   async function save() {
     setSaving(true);
-    await onSave(draft, { mode: effMode, itemId: effItemId, list: newList, category: newCat, itemTitle: effTitle });
+    await onSave(draft, { mode: effMode, itemId: effItemId, list: newList, category: newCat, itemTitle: effTitle, personId: effPersonId });
     setSaving(false);
   }
+
+  // Gifts tab (Jack only): save as a present for Mum or Jakey.
+  const giftChoice = people.length > 0 && (
+    <div className={"choice" + (effMode === "gift" ? " on" : "")}>
+      <label className="r"><input type="radio" name="mode" checked={effMode === "gift"} onChange={() => setMode("gift")} />A present for</label>
+      <label className="sr" htmlFor="giftFor">Who it’s for</label>
+      <select id="giftFor" value={effPersonId || ""} onChange={(e) => { setPersonId(e.target.value); setMode("gift"); }} style={{ flex: "0 1 200px" }}>
+        {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
+      {effMode === "gift" && (
+        <div style={{ display: "flex", width: "100%" }}>
+          <label className="sr" htmlFor="giftTitle">What it is</label>
+          <input id="giftTitle" type="text" value={effTitle} onChange={(e) => setItemTitle(e.target.value)} placeholder="What it is, e.g. Slippers" style={{ flex: "1 1 200px" }} />
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="addTitle" onKeyDown={(e) => e.key === "Escape" && onClose()}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <h2 id="addTitle">{target ? `Add an option for ${target.title}` : "Add from a link"}</h2>
+          <h2 id="addTitle">{targetGift ? `Add a link for ${targetGift.title}` : target ? `Add an option for ${target.title}` : "Add from a link"}</h2>
           <button type="button" className="iconbtn" aria-label="Close" onClick={onClose}><IX /></button>
         </div>
 
@@ -1352,9 +1744,10 @@ function AddDialog({ draft, setDraft, items, list, catsFor, onSave, onClose }) {
           </div>
         </div>
 
-        {!target && (
+        {!target && !targetGift && (
           <fieldset style={{ margin: 0, padding: 0, border: 0, display: "flex", flexDirection: "column", gap: 10 }}>
             <legend style={{ fontSize: 14, fontWeight: 600, marginBottom: 10, padding: 0 }}>Save as</legend>
+            {giftFirst && giftChoice}
             <div className={"choice" + (effMode === "existing" ? " on" : "")}>
               <label className="r"><input type="radio" name="mode" checked={effMode === "existing"} onChange={() => setMode("existing")} />An option for</label>
               <label className="sr" htmlFor="existing">Existing item</label>
@@ -1383,6 +1776,7 @@ function AddDialog({ draft, setDraft, items, list, catsFor, onSave, onClose }) {
                 </div>
               )}
             </div>
+            {!giftFirst && giftChoice}
             {sug && effMode === "existing" && <p className="small" style={{ margin: 0 }}>Looks like it belongs with <strong style={{ color: "var(--ink)" }}>{sug.title}</strong>.</p>}
           </fieldset>
         )}
